@@ -134,13 +134,10 @@ def promotion_proposal(conn, month_id: int) -> Dict[str, Any]:
             if demotes:
                 down_target = cats[idx - 1]
                 cand = [r for r in standings if r["shooter_id"] not in up_ids]
-                # Quem não participou de nenhuma etapa do mês (0 pontos) desce
-                # sempre; as vagas restantes de descida vão para os últimos
-                # colocados entre os que participaram.
-                absent = [r for r in cand if r["absent"]]
-                played = [r for r in cand if not r["absent"]]
-                rest = max(0, down_n - len(absent))
-                for r in absent + (played[-rest:] if rest else []):
+                # Descem exatamente `down_n`: os últimos da tabela. Ausentes
+                # (0 pontos) ficam atrás de quem participou; empatados entre
+                # si seguem a ordem alfabética, e descem os últimos dela.
+                for r in cand[-down_n:]:
                     moves.append({
                         "shooter_id": r["shooter_id"], "name": r["name"],
                         "from": c["name"], "to": down_target["name"],
