@@ -63,8 +63,11 @@ def _month_sections_config(conn):
 def build_month_pdf(conn, month_id: int, moves: list) -> bytes:
     month = db.get_month(conn, month_id)
     month_label = f"{MONTH_PT[month['month']]} {month['year']}"
-    up_set = {m["shooter_id"] for m in moves if m["direction"] == "sobe"}
-    down_set = {m["shooter_id"] for m in moves if m["direction"] == "desce"}
+    # a seta vale só para a modalidade em que o atirador sobe/desce
+    up_set = {(m.get("modality", "pistola"), m["shooter_id"])
+              for m in moves if m["direction"] == "sobe"}
+    down_set = {(m.get("modality", "pistola"), m["shooter_id"])
+                for m in moves if m["direction"] == "desce"}
 
     sections = []
     for modality, cat, include_roster, show_arrows in _month_sections_config(conn):
@@ -74,9 +77,10 @@ def build_month_pdf(conn, month_id: int, moves: list) -> bytes:
         if not rows:
             continue
         for r in rows:
-            if show_arrows and r["shooter_id"] in up_set:
+            key = (modality, r["shooter_id"])
+            if show_arrows and key in up_set:
                 r["move"] = "up"
-            elif show_arrows and r["shooter_id"] in down_set:
+            elif show_arrows and key in down_set:
                 r["move"] = "down"
             else:
                 r["move"] = None
