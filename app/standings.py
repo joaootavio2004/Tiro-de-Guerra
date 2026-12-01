@@ -71,10 +71,24 @@ def monthly_best_n(conn, month_id: int, modality: str = None) -> int:
 
 
 def category_roster_ids(conn, month_id, modality, category_id):
-    return [r["shooter_id"] for r in conn.execute(
-        "SELECT DISTINCT shooter_id FROM month_category "
-        "WHERE month_id=? AND modality=? AND category_id=?",
-        (month_id, modality, category_id)).fetchall()]
+    """Elenco da categoria no mês: o snapshot (month_category) e, com o mês
+    ainda aberto, também quem está na categoria e não apareceu no mês (o
+    snapshot só é gravado na inscrição, então os ausentes não estão nele)."""
+    ids = {r["shooter_id"] for r in conn.execute(
+        "SELECT DISTINCT mc.shooter_id FROM month_category mc "
+        "JOIN shooters s ON s.id=mc.shooter_id AND s.active=1 "
+        "WHERE mc.month_id=? AND mc.modality=? AND mc.category_id=?",
+        (month_id, modality, category_id)).fetchall()}
+    month = db.get_month(conn, month_id)
+    if month and month["status"] == "aberto":
+        ids |= {r["shooter_id"] for r in conn.execute(
+            "SELECT sm.shooter_id FROM shooter_modality sm "
+            "JOIN shooters s ON s.id=sm.shooter_id AND s.active=1 "
+            "WHERE sm.modality=? AND sm.category_id=? AND NOT EXISTS ("
+            "  SELECT 1 FROM month_category mc WHERE mc.month_id=? "
+            "  AND mc.shooter_id=sm.shooter_id AND mc.modality=sm.modality)",
+            (modality, category_id, month_id)).fetchall()}
+    return list(ids)
 
 
 def promotion_proposal(conn, month_id: int) -> Dict[str, Any]:
@@ -113,18 +127,26 @@ def promotion_proposal(conn, month_id: int) -> Dict[str, Any]:
                         "shooter_id": r["shooter_id"], "name": r["name"],
                         "from": c["name"], "to": up_target["name"],
                         "to_id": up_target["id"], "direction": "sobe",
-                        "modality": mcode,
+                        "modality": mcode, "total": r["total"],
+                        "absent": False,
                     })
 
             if demotes:
                 down_target = cats[idx - 1]
                 cand = [r for r in standings if r["shooter_id"] not in up_ids]
-                for r in cand[-down_n:]:
+                # Quem não participou de nenhuma etapa do mês (0 pontos) desce
+                # sempre; as vagas restantes de descida vão para os últimos
+                # colocados entre os que participaram.
+                absent = [r for r in cand if r["absent"]]
+                played = [r for r in cand if not r["absent"]]
+                rest = max(0, down_n - len(absent))
+                for r in absent + (played[-rest:] if rest else []):
                     moves.append({
                         "shooter_id": r["shooter_id"], "name": r["name"],
                         "from": c["name"], "to": down_target["name"],
                         "to_id": down_target["id"], "direction": "desce",
-                        "modality": mcode,
+                        "modality": mcode, "total": r["total"],
+                        "absent": r["absent"],
                     })
 
         # Verifica limites de vagas após aplicar os movimentos
@@ -142,6 +164,15 @@ def promotion_proposal(conn, month_id: int) -> Dict[str, Any]:
                     f"{c['name']}: ficaria com {counts[c['id']]} atiradores "
                     f"(limite {c['max_shooters']})")
     return {"moves": moves, "warnings": warnings}
+
+
+def freeze_month_roster(conn, month_id: int) -> None:
+    """No fechamento: grava no snapshot do mês quem estava na categoria e não
+    participou, para que o mês fechado continue mostrando os ausentes."""
+    conn.execute(
+        "INSERT OR IGNORE INTO month_category(month_id,shooter_id,modality,category_id) "
+        "SELECT ?, sm.shooter_id, sm.modality, sm.category_id FROM shooter_modality sm "
+        "JOIN shooters s ON s.id=sm.shooter_id AND s.active=1", (month_id,))
 
 
 def apply_promotions(conn, moves: List[Dict[str, Any]]) -> None:
@@ -178,6 +209,7 @@ def monthly_table(conn, month_id: int, modality: str, category_id: int,
     shooters: set = {r["shooter_id"] for r in parts}
     for s in stages:
         shooters |= scored_in[s["id"]]
+    participants = set(shooters)
     # Ausentes da categoria (no elenco do mês, mas não pontuaram) entram como 0
     if include_roster:
         shooters |= set(category_roster_ids(conn, month_id, modality, category_id))
@@ -205,8 +237,10 @@ def monthly_table(conn, month_id: int, modality: str, category_id: int,
                 cells[i]["dropped"] = True
         sh = db.get_shooter(conn, sid)
         rows.append({"shooter_id": sid, "name": sh["name"] if sh else "?",
-                     "cells": cells, "total": round(total, 2)})
-    rows.sort(key=lambda r: (-r["total"], r["name"]))
+                     "cells": cells, "total": round(total, 2),
+                     "absent": sid not in participants})
+    # empate em pontos: quem participou fica à frente de quem faltou
+    rows.sort(key=lambda r: (-r["total"], r["absent"], r["name"]))
     for i, r in enumerate(rows, 1):
         r["pos"] = i
     return {

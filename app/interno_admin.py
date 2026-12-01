@@ -196,6 +196,7 @@ async def mes_fechar_post(request: Request):
         if db.get_open_stage(conn):
             return back("/etapas", "Feche a etapa aberta antes de fechar o mês.")
         prop = st.promotion_proposal(conn, month["id"])
+        st.freeze_month_roster(conn, month["id"])
         st.apply_promotions(conn, prop["moves"])
         webdb.freeze_month_rule(conn, month["id"])
         conn.execute("UPDATE months SET status='fechado' WHERE id=?", (month["id"],))
